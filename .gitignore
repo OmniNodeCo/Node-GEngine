@@ -4,6 +4,10 @@ node_modules/
 # Runtime data (saved projects) — generated at runtime
 data/
 
+# Packaged executables (produced by `npm run build:bin` / CI)
+dist/
+.pkg-cache/
+
 # Tooling / OS
 .arena/
 .cache/

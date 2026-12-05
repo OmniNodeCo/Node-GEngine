@@ -5,18 +5,24 @@
  * It serves the editor, the hosted game "player", and a small REST API for
  * saving / loading projects on disk.
  *
+ * This file is CommonJS so it can be packaged into a standalone executable
+ * with `pkg` (see `npm run build:bin` and .github/workflows/release.yml).
+ *
  * Run with:  node server.js   (or `npm start`)
  * Env:       PORT (default 8080), HOST (default 0.0.0.0)
  */
-import http from 'node:http';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import crypto from 'node:crypto';
+const http = require('node:http');
+const fs = require('node:fs').promises;
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { exec } = require('node:child_process');
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
+const EXAMPLES_DIR = path.join(__dirname, 'examples');
+// When packaged with pkg, __dirname is read-only, so keep writable data next
+// to the executable instead.
+const APP_DIR = process.pkg ? path.dirname(process.execPath) : __dirname;
+const DATA_DIR = path.join(APP_DIR, 'data');
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 
 const PORT = Number(process.env.PORT || 8080);
@@ -64,8 +70,7 @@ async function ensureDirs() {
 // that demos (e.g. /play/demo) are immediately available.
 async function seedExamples() {
   try {
-    const exDir = path.join(__dirname, 'examples');
-    const files = await fs.readdir(exDir);
+    const files = await fs.readdir(EXAMPLES_DIR);
     for (const f of files) {
       if (!f.endsWith('.json')) continue;
       const id = f.replace(/\.json$/, '');
@@ -74,7 +79,7 @@ async function seedExamples() {
         await fs.access(dest);
         continue; // already present
       } catch {
-        const raw = await fs.readFile(path.join(exDir, f), 'utf8');
+        const raw = await fs.readFile(path.join(EXAMPLES_DIR, f), 'utf8');
         await fs.writeFile(dest, raw);
       }
     }
@@ -106,7 +111,6 @@ function safeName(name) {
 }
 
 async function serveStatic(req, res, urlPath) {
-  // Default to index.html
   let rel = decodeURIComponent(urlPath.split('?')[0]);
   if (rel === '/' || rel === '') rel = '/index.html';
   if (rel.endsWith('/')) rel += 'index.html';
@@ -127,7 +131,6 @@ async function serveStatic(req, res, urlPath) {
       'Cache-Control': 'no-cache'
     });
   } catch {
-    // SPA fallback
     try {
       const html = await fs.readFile(path.join(PUBLIC_DIR, 'index.html'));
       send(res, 200, html, { 'Content-Type': MIME['.html'] });
@@ -138,11 +141,9 @@ async function serveStatic(req, res, urlPath) {
 }
 
 async function handleApi(req, res, url) {
-  const parts = url.pathname.split('/').filter(Boolean); // ['api', ...]
-  // /api/health
+  const parts = url.pathname.split('/').filter(Boolean);
   if (parts[1] === 'health') return sendJSON(res, 200, { ok: true });
 
-  // /api/projects[/:id]
   if (parts[1] === 'projects') {
     const id = parts[2];
     if (req.method === 'OPTIONS') return send(res, 204, '');
@@ -166,17 +167,10 @@ async function handleApi(req, res, url) {
       if (req.method === 'POST') {
         const body = await readBody(req);
         let proj;
-        try {
-          proj = JSON.parse(body);
-        } catch {
-          return sendJSON(res, 400, { error: 'Invalid JSON' });
-        }
+        try { proj = JSON.parse(body); } catch { return sendJSON(res, 400, { error: 'Invalid JSON' }); }
         if (!proj.id) proj.id = crypto.randomUUID();
         proj.updatedAt = new Date().toISOString();
-        await fs.writeFile(
-          path.join(PROJECTS_DIR, `${proj.id}.json`),
-          JSON.stringify(proj, null, 2)
-        );
+        await fs.writeFile(path.join(PROJECTS_DIR, `${proj.id}.json`), JSON.stringify(proj, null, 2));
         return sendJSON(res, 201, proj);
       }
       return sendJSON(res, 405, { error: 'Method not allowed' });
@@ -188,50 +182,28 @@ async function handleApi(req, res, url) {
       try {
         const raw = await fs.readFile(path.join(PROJECTS_DIR, `${id}.json`), 'utf8');
         return send(res, 200, raw, { 'Content-Type': 'application/json; charset=utf-8' });
-      } catch {
-        return sendJSON(res, 404, { error: 'Project not found' });
-      }
+      } catch { return sendJSON(res, 404, { error: 'Project not found' }); }
     }
     if (req.method === 'PUT' || req.method === 'POST') {
       const body = await readBody(req);
       let proj;
-      try {
-        proj = JSON.parse(body);
-      } catch {
-        return sendJSON(res, 400, { error: 'Invalid JSON' });
-      }
+      try { proj = JSON.parse(body); } catch { return sendJSON(res, 400, { error: 'Invalid JSON' }); }
       proj.id = id;
       proj.updatedAt = new Date().toISOString();
-      await fs.writeFile(
-        path.join(PROJECTS_DIR, `${id}.json`),
-        JSON.stringify(proj, null, 2)
-      );
+      await fs.writeFile(path.join(PROJECTS_DIR, `${id}.json`), JSON.stringify(proj, null, 2));
       return sendJSON(res, 200, proj);
     }
     if (req.method === 'DELETE') {
-      try {
-        await fs.unlink(path.join(PROJECTS_DIR, `${id}.json`));
-      } catch {
-        /* ignore */
-      }
+      try { await fs.unlink(path.join(PROJECTS_DIR, `${id}.json`)); } catch { /* ignore */ }
       return sendJSON(res, 200, { ok: true });
     }
     return sendJSON(res, 405, { error: 'Method not allowed' });
   }
 
-  // /api/engine — returns concatenated runtime engine source for export
   if (parts[1] === 'engine') {
     try {
       const engineDir = path.join(PUBLIC_DIR, 'js', 'engine');
-      const files = [
-        'utils.js',
-        'input.js',
-        'object.js',
-        'physics.js',
-        'renderer.js',
-        'behaviors.js',
-        'engine.js'
-      ];
+      const files = ['utils.js', 'input.js', 'object.js', 'physics.js', 'renderer.js', 'behaviors.js', 'engine.js'];
       let out = '';
       for (const f of files) {
         out += `\n/* ===== engine/${f} ===== */\n`;
@@ -246,36 +218,16 @@ async function handleApi(req, res, url) {
   return sendJSON(res, 404, { error: 'Unknown API route' });
 }
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    if (url.pathname.startsWith('/api/')) {
-      return await handleApi(req, res, url);
-    }
-    // Hosted game player: /play/:id
-    if (url.pathname.startsWith('/play/')) {
-      const id = url.pathname.split('/')[2];
-      try {
-        const html = await buildPlayer(id);
-        return send(res, 200, html, { 'Content-Type': MIME['.html'] });
-      } catch (e) {
-        return send(res, 404, 'Project not found', { 'Content-Type': 'text/plain' });
-      }
-    }
-    return await serveStatic(req, res, url.pathname);
-  } catch (err) {
-    console.error('Server error:', err);
-    sendJSON(res, 500, { error: String(err) });
-  }
-});
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
+  );
+}
 
 async function buildPlayer(id) {
   const raw = await fs.readFile(path.join(PROJECTS_DIR, `${id}.json`), 'utf8');
   const project = JSON.parse(raw);
-  const engineSrc = await fs.readFile(
-    path.join(PUBLIC_DIR, 'js', 'engine', 'all.js'),
-    'utf8'
-  );
+  const engineSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'engine', 'all.js'), 'utf8');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -304,13 +256,44 @@ engine.start();
 </html>`;
 }
 
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])
-  );
+function openBrowser(url) {
+  const cmd =
+    process.platform === 'darwin' ? `open "${url}"`
+    : process.platform === 'win32' ? `cmd /c start "" "${url}"`
+    : `xdg-open "${url}"`;
+  exec(cmd, (err) => { if (err) { /* ignore */ } });
 }
 
-await ensureDirs();
-server.listen(PORT, HOST, () => {
-  console.log(`Node-GEngine running at http://${HOST}:${PORT}`);
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    if (url.pathname.startsWith('/api/')) {
+      return await handleApi(req, res, url);
+    }
+    if (url.pathname.startsWith('/play/')) {
+      const id = url.pathname.split('/')[2];
+      try {
+        const html = await buildPlayer(id);
+        return send(res, 200, html, { 'Content-Type': MIME['.html'] });
+      } catch {
+        return send(res, 404, 'Project not found', { 'Content-Type': 'text/plain' });
+      }
+    }
+    return await serveStatic(req, res, url.pathname);
+  } catch (err) {
+    console.error('Server error:', err);
+    sendJSON(res, 500, { error: String(err) });
+  }
 });
+
+async function main() {
+  await ensureDirs();
+  server.listen(PORT, HOST, () => {
+    const url = `http://${HOST}:${PORT}`;
+    console.log(`Node-GEngine running at ${url}`);
+    // When packaged as a desktop executable, open the editor automatically.
+    if (process.pkg) openBrowser(url);
+  });
+}
+
+main();

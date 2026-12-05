@@ -104,9 +104,42 @@ Projects are stored as JSON under `data/projects/` (created on first run).
 
 ```bash
 npm test            # headless runtime tests (gravity, collision, behaviors)
-npm run test:editor # full editor smoke test in jsdom (needs `npm install jsdom`)
+npm run test:editor # full editor smoke test in jsdom
 npm run build       # regenerate public/js/engine/all.js
 ```
+
+## Packaging & releases (Windows / macOS / Linux executables)
+
+The whole app — server + editor + engine — is packaged into a **single native executable** per platform with [`pkg`](https://github.com/yao-pkg/pkg). The binary runs the built-in server and automatically opens your browser to the editor, so the game engine can be shipped as a desktop app with no Node install required.
+
+```bash
+npm install
+npm run build          # regenerate public/js/engine/all.js (bundled into the exe)
+npm run build:bin      # build node-gengine for linux + macOS + Windows into dist/
+# or per-platform:
+npm run build:bin:linux | npm run build:bin:macos | npm run build:bin:win
+```
+
+Run it:
+
+```bash
+./dist/node-gengine            # Linux / macOS
+dist\node-gengine.exe         # Windows
+```
+
+It serves the editor at `http://localhost:8080` and opens it for you.
+
+### Automated release
+
+`.github/workflows/release.yml` builds all three executables on every pushed tag like `v1.0.0` and attaches them to a GitHub Release:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+> Note: packaging downloads a Node.js base binary for each target (requires network access), so it is intended to run in CI / on a machine with internet.
+
 
 ---
 

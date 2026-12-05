@@ -1,0 +1,16 @@
+{
+  "id": "demo",
+  "name": "Demo: Bounce & Collect",
+  "width": 720,
+  "height": 480,
+  "background": "#0e1626",
+  "gravity": 1400,
+  "objects": [
+    { "id": "ground", "name": "Ground", "type": "platform", "x": 0, "y": 448, "width": 720, "height": 32, "color": "#6b7a90", "tags": ["ground"], "physics": { "enabled": true, "body": "static", "collider": true, "shape": "rect" } },
+    { "id": "wallL", "name": "Wall L", "type": "platform", "x": 0, "y": 0, "width": 16, "height": 480, "color": "#26344b", "tags": ["ground"], "physics": { "enabled": true, "body": "static", "collider": true, "shape": "rect" } },
+    { "id": "wallR", "name": "Wall R", "type": "platform", "x": 704, "y": 0, "width": 16, "height": 480, "color": "#26344b", "tags": ["ground"], "physics": { "enabled": true, "body": "static", "collider": true, "shape": "rect" } },
+    { "id": "ball", "name": "Ball", "type": "circle", "x": 320, "y": 80, "width": 46, "height": 46, "color": "#4f9dff", "tags": ["ball"], "physics": { "enabled": true, "body": "dynamic", "gravityScale": 1, "bounciness": 0.92, "friction": 0.02, "collider": true, "shape": "circle", "velocityX": 280, "velocityY": 0 }, "behaviors": [ { "id": "b1", "trigger": "onStart", "enabled": true, "params": {}, "actions": [ { "type": "setVelocity", "params": { "vx": 280, "vy": 0 } } ] }, { "id": "b2", "trigger": "onCollision", "enabled": true, "params": { "withTag": "ground" }, "actions": [ { "type": "playSound", "params": { "freq": 320, "duration": 90 } } ] } ] },
+    { "id": "coin1", "name": "Coin", "type": "coin", "x": 360, "y": 380, "width": 30, "height": 30, "color": "#ffcc33", "tags": ["coin"], "physics": { "enabled": true, "body": "static", "collider": true, "shape": "circle" }, "behaviors": [ { "id": "cb", "trigger": "onCollision", "enabled": true, "params": { "withTag": "ball" }, "actions": [ { "type": "destroy", "params": {} }, { "type": "addScore", "params": { "value": 1 } }, { "type": "playSound", "params": { "freq": 880, "duration": 100 } } ] } ] },
+    { "id": "title", "name": "Title", "type": "text", "x": 24, "y": 20, "width": 400, "height": 40, "color": "#ffffff", "text": "Bounce & Collect!", "fontSize": 28 }
+  ]
+}

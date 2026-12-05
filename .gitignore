@@ -1,0 +1,11 @@
+# Dependencies (only needed for running the optional DOM smoke test)
+node_modules/
+
+# Runtime data (saved projects) — generated at runtime
+data/
+
+# Tooling / OS
+.arena/
+.cache/
+.DS_Store
+*.log

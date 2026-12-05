@@ -74,7 +74,9 @@
       anchor: 'center',
       tags: [],
       physics: { enabled: false, body: 'dynamic', gravityScale: 1, bounciness: 0.2, friction: 0.1, collider: true, shape: 'rect', velocityX: 0, velocityY: 0 },
-      behaviors: []
+      behaviors: [],
+      graph: null,
+      animations: []
     };
 
     switch (type) {
@@ -205,6 +207,13 @@
       params: b.params || {},
       actions: (b.actions || []).map((a) => ({ type: a.type, params: a.params || {} }))
     }));
+    // Blueprint graph + animation clips (Unreal-style visual scripting / sequencer)
+    if (o.graph && Array.isArray(o.graph.nodes)) {
+      merged.graph = GE.utils.deepClone(o.graph);
+    } else {
+      merged.graph = null;
+    }
+    merged.animations = Array.isArray(o.animations) ? GE.utils.deepClone(o.animations) : [];
     if (!merged.id) merged.id = uid('obj');
     return merged;
   }

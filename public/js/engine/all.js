@@ -224,8 +224,16 @@
         }))
       }));
 
+      // Blueprint-style node graph (Unreal-like visual scripting)
+      this.graph = def.graph && Array.isArray(def.graph.nodes) ? def.graph : null;
+
+      // Keyframe animation clips ({id, name, duration, loop, autoplay, tracks})
+      this.animations = Array.isArray(def.animations) ? def.animations : [];
+
       // Runtime-only
       this._timers = {}; // trigger-keyed accumulators
+      this._graphTimers = {}; // blueprint onTimer node accumulators (node-id keyed)
+      this._animator = null; // active GE.Animator
       this._destroyed = false;
     }
 
@@ -238,6 +246,8 @@
       this.vx = this.physics.velocityX || 0;
       this.vy = this.physics.velocityY || 0;
       this._timers = {};
+      this._graphTimers = {};
+      this._animator = null;
       this._destroyed = false;
     }
 
@@ -606,7 +616,12 @@
     { id: 'playSound', label: 'Play Sound', category: 'Game', params: [
       { key: 'freq', label: 'Frequency (Hz)', type: 'number', default: 440 },
       { key: 'duration', label: 'Duration (ms)', type: 'number', default: 120 }
-    ] }
+    ] },
+    { id: 'playAnimation', label: 'Play Animation', category: 'Animation', params: [
+      { key: 'clip', label: 'Clip name (blank = first)', type: 'text', default: '' },
+      { key: 'speed', label: 'Speed (×)', type: 'number', default: 1 }
+    ] },
+    { id: 'stopAnimation', label: 'Stop Animation', category: 'Animation', params: [] }
   ];
 
   // ---------- Executor ----------
@@ -715,6 +730,12 @@
       case 'playSound':
         engine.beep(Number(p.freq) || 440, Number(p.duration) || 120);
         break;
+      case 'playAnimation':
+        if (engine.playAnimation) engine.playAnimation(obj, (p.clip || '').trim(), { speed: Number(p.speed) || 1 });
+        break;
+      case 'stopAnimation':
+        if (engine.stopAnimation) engine.stopAnimation(obj);
+        break;
       default:
         break;
     }
@@ -725,6 +746,312 @@
   GE.runBehavior = runBehavior;
   GE.executeAction = executeAction;
   GE.behaviors = { runBehavior, executeAction };
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ----- animation.js ----- */
+(function (global) {
+  const GE = (global.GE = global.GE || {});
+
+  const EASING = {
+    linear: (t) => t,
+    easeIn: (t) => t * t,
+    easeOut: (t) => 1 - (1 - t) * (1 - t),
+    easeInOut: (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2),
+    step: (t) => (t < 1 ? 0 : 1)
+  };
+  GE.EASING = EASING;
+
+  function clamp01(t) { return t < 0 ? 0 : t > 1 ? 1 : t; }
+  function lerp(a, b, t) { return a + (b - a) * t; }
+
+  function hexToRgb(hex) {
+    if (typeof hex !== 'string') return [255, 255, 255];
+    let h = hex.replace('#', '');
+    if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+    const n = parseInt(h, 16);
+    if (isNaN(n)) return [255, 255, 255];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function rgbToHex(r, g, b) {
+    const c = (v) => Math.round(GE.utils.clamp(v, 0, 255)).toString(16).padStart(2, '0');
+    return '#' + c(r) + c(g) + c(b);
+  }
+
+  // Sample one track at time `time` → value (number or hex string).
+  function sampleTrack(keys, time) {
+    if (!keys || !keys.length) return undefined;
+    if (keys.length === 1) return keys[0].v;
+    if (time <= keys[0].t) return keys[0].v;
+    const last = keys[keys.length - 1];
+    if (time >= last.t) return last.v;
+    for (let i = 0; i < keys.length - 1; i++) {
+      const a = keys[i], b = keys[i + 1];
+      if (time >= a.t && time <= b.t) {
+        const span = b.t - a.t || 1;
+        const u = clamp01((time - a.t) / span);
+        const ease = EASING[b.easing] || EASING.linear;
+        const eu = clamp01(ease(u));
+        if (typeof a.v === 'string') {
+          const ca = hexToRgb(a.v), cb = hexToRgb(b.v);
+          return rgbToHex(lerp(ca[0], cb[0], eu), lerp(ca[1], cb[1], eu), lerp(ca[2], cb[2], eu));
+        }
+        return lerp(a.v, b.v, eu);
+      }
+    }
+    return last.v;
+  }
+
+  GE.sampleClip = function (clip, time) {
+    const out = {};
+    const tracks = clip.tracks || {};
+    for (const prop in tracks) {
+      const v = sampleTrack(tracks[prop], time);
+      if (v !== undefined) out[prop] = v;
+    }
+    return out;
+  };
+
+  GE.applySampled = function (obj, sampled) {
+    for (const prop in sampled) {
+      if (prop === 'color') obj.color = sampled.color;
+      else obj[prop] = sampled[prop];
+    }
+  };
+
+  function Animator(clip, opts) {
+    opts = opts || {};
+    this.clip = clip;
+    this.length = clip.duration || clip.length || 1;
+    this.loop = opts.loop !== false;
+    this.speed = opts.speed || 1;
+    this.time = 0;
+    this.playing = true;
+    this.onDone = opts.onDone || null;
+  }
+  Animator.prototype.update = function (dt, obj) {
+    if (!this.playing) return;
+    this.time += dt * this.speed;
+    if (this.time >= this.length) {
+      if (this.loop) {
+        this.time = this.time % this.length;
+      } else {
+        this.time = this.length;
+        this.playing = false;
+      }
+    }
+    const s = GE.sampleClip(this.clip, this.time);
+    GE.applySampled(obj, s);
+    if (!this.playing && this.onDone) { const d = this.onDone; this.onDone = null; d(); }
+  };
+  GE.Animator = Animator;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+/* ----- graph.js ----- */
+(function (global) {
+  const GE = (global.GE = global.GE || {});
+
+  const NODE_DEFS = {};
+
+  // ---- Event nodes (one per trigger) ----
+  for (const t of GE.TRIGGER_DEFS || []) {
+    NODE_DEFS['event:' + t.id] = {
+      id: 'event:' + t.id,
+      title: t.label,
+      category: 'Events',
+      kind: 'event',
+      trigger: t.id,
+      color: '#7c5cff',
+      inputs: [],
+      outputs: [{ name: 'exec', kind: 'exec', label: '' }],
+      params: t.params || []
+    };
+  }
+
+  // ---- Action nodes (one per action, reusing the executor) ----
+  // Numeric params get a data input pin so Data nodes can feed them.
+  for (const a of GE.ACTION_DEFS || []) {
+    const numPins = (a.params || [])
+      .filter((p) => p.type === 'number')
+      .map((p) => ({ name: 'p_' + p.key, kind: 'data', label: p.label }));
+    NODE_DEFS['action:' + a.id] = {
+      id: 'action:' + a.id,
+      title: a.label,
+      category: 'Actions',
+      kind: 'action',
+      color: '#41d18a',
+      inputs: [{ name: 'exec', kind: 'exec', label: '' }].concat(numPins),
+      outputs: [{ name: 'exec', kind: 'exec', label: '' }],
+      params: a.params || [],
+      flow: true,
+      run(nc) {
+        const params = Object.assign({}, nc.params);
+        for (const p of (a.params || [])) {
+          if (p.type !== 'number') continue;
+          const v = nc.getInput('p_' + p.key);
+          if (v !== undefined && v !== null) params[p.key] = v;
+        }
+        GE.executeAction(nc.self, { type: a.id, params }, nc.engine, nc.ctx);
+      }
+    };
+  }
+
+  // ---- Control nodes ----
+  NODE_DEFS['ctrl:branch'] = {
+    id: 'ctrl:branch', title: 'Branch', category: 'Control', kind: 'control', color: '#ffb454',
+    inputs: [{ name: 'exec', kind: 'exec' }],
+    outputs: [{ name: 'true', kind: 'exec', label: 'True' }, { name: 'false', kind: 'exec', label: 'False' }],
+    params: [{ key: 'cond', label: 'Condition', type: 'select', options: ['Always true', 'Random 50%', 'Score > 0', 'Other has tag player'], default: 'Always true' }],
+    flow: false,
+    run(nc) {
+      const c = nc.params.cond || 'Always true';
+      let b = true;
+      if (c === 'Random 50%') b = Math.random() < 0.5;
+      else if (c === 'Score > 0') b = (nc.engine.score || 0) > 0;
+      else if (c === 'Other has tag player') b = !!(nc.other && nc.other.hasTag && nc.other.hasTag('player'));
+      nc.next(b ? 'true' : 'false');
+    }
+  };
+
+  NODE_DEFS['ctrl:wait'] = {
+    id: 'ctrl:wait', title: 'Wait', category: 'Control', kind: 'control', color: '#ffb454',
+    inputs: [{ name: 'exec', kind: 'exec' }],
+    outputs: [{ name: 'exec', kind: 'exec' }],
+    params: [{ key: 'ms', label: 'Delay (ms)', type: 'number', default: 500 }],
+    flow: false,
+    run(nc) {
+      const ms = Number(nc.params.ms) || 0;
+      nc.engine.defer(ms, () => nc.next('exec'));
+    }
+  };
+
+  NODE_DEFS['ctrl:sequence'] = {
+    id: 'ctrl:sequence', title: 'Sequence', category: 'Control', kind: 'control', color: '#ffb454',
+    inputs: [{ name: 'exec', kind: 'exec' }],
+    outputs: [{ name: '0', kind: 'exec', label: '1' }, { name: '1', kind: 'exec', label: '2' }, { name: '2', kind: 'exec', label: '3' }],
+    params: [],
+    flow: false,
+    run(nc) { nc.next('0'); nc.next('1'); nc.next('2'); }
+  };
+
+  // ---- Data nodes ----
+  function dataNode(id, title, outName, label, fn) {
+    NODE_DEFS['data:' + id] = {
+      id: 'data:' + id, title, category: 'Data', kind: 'data', color: '#4fb0ff',
+      inputs: [], outputs: [{ name: outName, kind: 'data', label }],
+      params: [], run: fn
+    };
+  }
+  dataNode('score', 'Get Score', 'value', 'Score', (nc) => ({ value: nc.engine.score || 0 }));
+  dataNode('self', 'Get Self', 'obj', 'Self', (nc) => ({ obj: nc.self }));
+  dataNode('other', 'Get Other', 'obj', 'Other', (nc) => ({ obj: nc.other || null }));
+  dataNode('random', 'Random', 'value', 'Value', (nc) => ({ value: Math.random() * (Number(nc.params.max) || 1) }));
+  NODE_DEFS['data:random'].params = [{ key: 'max', label: 'Max', type: 'number', default: 1 }];
+  dataNode('const', 'Number', 'value', 'Value', (nc) => ({ value: Number(nc.params.value) || 0 }));
+  NODE_DEFS['data:const'].params = [{ key: 'value', label: 'Value', type: 'number', default: 0 }];
+
+  GE.NODE_DEFS = NODE_DEFS;
+
+  // ---------- Executor ----------
+  function findEdges(graph, fromNode, fromPin) {
+    return graph.edges.filter((e) => e.from.node === fromNode && e.from.pin === fromPin);
+  }
+
+  // Does this event node's params accept the firing context?
+  function eventMatches(node, trigger, ctx) {
+    const p = node.params || {};
+    if (trigger === 'onKeyDown' || trigger === 'onKeyUp') {
+      return !ctx || !p.key || p.key === ctx.key;
+    }
+    if (trigger === 'onCollision') {
+      const tag = (p.withTag || '').trim();
+      if (tag && ctx && ctx.other && ctx.other.hasTag) return ctx.other.hasTag(tag);
+      return !tag;
+    }
+    return true;
+  }
+
+  GE.runGraph = function (engine, obj, trigger, ctx) {
+    const g = obj.graph;
+    if (!g || !g.nodes || !g.nodes.length) return;
+    ctx = ctx || {};
+    const dataCache = new Map();
+    const visited = new Set();
+    const events = g.nodes.filter((n) => {
+      const d = NODE_DEFS[n.type];
+      return d && d.kind === 'event' && d.trigger === trigger && eventMatches(n, trigger, ctx);
+    });
+    for (const ev of events) execNode(ev, engine, obj, ctx, dataCache, visited, g);
+  };
+
+  // Run a single event node (used by the engine for key/timer/collision
+  // triggers where the engine already located + filtered the node).
+  GE.runGraphNode = function (engine, obj, node, ctx) {
+    const g = obj.graph;
+    if (!g || !node) return;
+    execNode(node, engine, obj, ctx || {}, new Map(), new Set(), g);
+  };
+
+  // Graph event nodes for a given trigger (engine iterates these for
+  // key/timer handling where per-node state is needed).
+  GE.graphEventNodes = function (obj, trigger) {
+    const g = obj.graph;
+    if (!g || !g.nodes) return [];
+    return g.nodes.filter((n) => {
+      const d = NODE_DEFS[n.type];
+      return d && d.kind === 'event' && d.trigger === trigger;
+    });
+  };
+
+  function evalData(srcNode, engine, obj, ctx, dataCache, graph) {
+    if (dataCache.has(srcNode.id)) return dataCache.get(srcNode.id);
+    const d = NODE_DEFS[srcNode.type];
+    if (!d || d.kind !== 'data') return {};
+    const nc = makeCtx(srcNode, engine, obj, ctx, dataCache, graph, new Set());
+    const out = d.run(nc) || {};
+    dataCache.set(srcNode.id, out);
+    return out;
+  }
+
+  function getInput(node, pin, engine, obj, ctx, dataCache, graph) {
+    const edges = graph.edges.filter((e) => e.to.node === node.id && e.to.pin === pin);
+    if (!edges.length) return undefined;
+    const e = edges[0];
+    const src = graph.nodes.find((n) => n.id === e.from.node);
+    if (!src) return undefined;
+    const out = evalData(src, engine, obj, ctx, dataCache, graph);
+    return out[e.from.pin];
+  }
+
+  function makeCtx(node, engine, obj, ctx, dataCache, graph, visited) {
+    const def = NODE_DEFS[node.type] || {};
+    return {
+      self: obj,
+      other: ctx.other,
+      ctx,
+      engine,
+      params: node.params || {},
+      typeDef: def,
+      getInput: (pin) => getInput(node, pin, engine, obj, ctx, dataCache, graph),
+      next(name) {
+        name = name || 'exec';
+        for (const e of findEdges(graph, node.id, name)) {
+          const t = graph.nodes.find((n) => n.id === e.to.node);
+          if (t) execNode(t, engine, obj, ctx, dataCache, visited, graph);
+        }
+      }
+    };
+  }
+
+  function execNode(node, engine, obj, ctx, dataCache, visited, graph) {
+    if (!node || visited.has(node.id)) return;
+    visited.add(node.id);
+    const def = NODE_DEFS[node.type];
+    if (!def) return;
+    if (def.kind === 'data') return; // data nodes are evaluated on demand
+    const nc = makeCtx(node, engine, obj, ctx, dataCache, graph, visited);
+    if (def.run) def.run(nc);
+    if (def.flow !== false) nc.next('exec');
+  }
 })(typeof window !== 'undefined' ? window : globalThis);
 
 /* ----- engine.js ----- */
@@ -747,6 +1074,25 @@
       this.onScore = null; // callback(score)
       this.onCollisionCb = null; // optional external hook
       this._audio = null;
+      this._deferred = []; // deferred callbacks for blueprint Wait nodes
+    }
+
+    // Schedule fn to run after ms milliseconds (blueprint "Wait" node).
+    defer(ms, fn) {
+      this._deferred.push({ t: Math.max(0, (ms || 0)) / 1000, fn });
+    }
+
+    _runDeferred(dt) {
+      if (!this._deferred.length) return;
+      const due = [];
+      this._deferred = this._deferred.filter((d) => {
+        d.t -= dt;
+        if (d.t <= 0) { due.push(d); return false; }
+        return true;
+      });
+      for (const d of due) {
+        try { d.fn(); } catch (e) { console.error('deferred fn failed', e); }
+      }
     }
 
     // ---- lifecycle ----
@@ -756,6 +1102,13 @@
       this.buildScene();
       this.running = true;
       this._lastT = performance.now();
+      this._deferred = [];
+      // Start autoplay animation clips
+      for (const o of this.objects) {
+        for (const clip of o.animations || []) {
+          if (clip.autoplay) this.playAnimation(o, clip.name, { reset: true });
+        }
+      }
       // Fire On Start behaviors for initial objects
       for (const o of this.objects) {
         this._fire(o, 'onStart', {});
@@ -789,22 +1142,33 @@
     update(dt) {
       const input = this.input;
 
+      // Deferred blueprint callbacks (Wait nodes)
+      this._runDeferred(dt);
+
       // On Update
       for (const o of this.objects) {
         if (!o.visible) continue;
         this._fire(o, 'onUpdate', { dt });
       }
 
-      // Key triggers
+      // Key triggers (behaviors + blueprint graphs)
       for (const o of this.objects) {
         if (!o.visible) continue;
         for (const b of o.behaviors) {
           if (b.trigger === 'onKeyDown' && input.pressed(b.params.key)) this._run(b, o, { key: b.params.key });
           if (b.trigger === 'onKeyUp' && input.released(b.params.key)) this._run(b, o, { key: b.params.key });
         }
+        for (const n of GE.graphEventNodes(o, 'onKeyDown')) {
+          const k = (n.params || {}).key;
+          if (k && input.pressed(k)) GE.runGraphNode(this, o, n, { key: k });
+        }
+        for (const n of GE.graphEventNodes(o, 'onKeyUp')) {
+          const k = (n.params || {}).key;
+          if (k && input.released(k)) GE.runGraphNode(this, o, n, { key: k });
+        }
       }
 
-      // Timers
+      // Timers (behaviors)
       for (const o of this.objects) {
         if (!o.visible) continue;
         for (const b of o.behaviors) {
@@ -817,10 +1181,27 @@
             }
           }
         }
+        // Timers (blueprint event nodes)
+        for (const n of GE.graphEventNodes(o, 'onTimer')) {
+          const ms = Number((n.params || {}).ms) || 1000;
+          o._graphTimers[n.id] = (o._graphTimers[n.id] || 0) + dt * 1000;
+          if (o._graphTimers[n.id] >= ms) {
+            o._graphTimers[n.id] -= ms;
+            GE.runGraphNode(this, o, n, {});
+          }
+        }
       }
 
       // Physics
       this.physics.step(this.objects, dt);
+
+      // Keyframe animations (after physics so clips own the transform)
+      for (const o of this.objects) {
+        if (o._animator) {
+          o._animator.update(dt, o);
+          if (!o._animator.playing) o._animator = null;
+        }
+      }
 
       // Pointer triggers (click / down / up on topmost object under cursor)
       if (input.pointer.justDown) {
@@ -848,6 +1229,7 @@
       for (const b of obj.behaviors) {
         if (b.trigger === trigger && b.enabled) this._run(b, obj, ctx);
       }
+      if (obj.graph) GE.runGraph(this, obj, trigger, ctx || {});
     }
 
     _run(behavior, obj, ctx) {
@@ -867,6 +1249,28 @@
         if (tag && !other.hasTag(tag)) continue;
         this._run(b, obj, { other });
       }
+      if (obj.graph) GE.runGraph(this, obj, 'onCollision', { other });
+    }
+
+    // ---- keyframe animations ----
+    playAnimation(obj, name, opts) {
+      opts = opts || {};
+      const clips = obj.animations || [];
+      const clip = clips.find((c) => c.name === name) || clips.find((c) => !name) || clips[0];
+      if (!clip) return null;
+      if (obj._animator && obj._animator.clip === clip && !opts.reset && obj._animator.playing) {
+        return obj._animator; // already playing
+      }
+      obj._animator = new GE.Animator(clip, {
+        loop: opts.loop != null ? opts.loop : clip.loop !== false,
+        speed: opts.speed || 1,
+        onDone: opts.onDone || null
+      });
+      return obj._animator;
+    }
+
+    stopAnimation(obj) {
+      obj._animator = null;
     }
 
     // ---- scene mutations ----

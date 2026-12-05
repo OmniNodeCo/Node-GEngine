@@ -60,8 +60,16 @@
         }))
       }));
 
+      // Blueprint-style node graph (Unreal-like visual scripting)
+      this.graph = def.graph && Array.isArray(def.graph.nodes) ? def.graph : null;
+
+      // Keyframe animation clips ({id, name, duration, loop, autoplay, tracks})
+      this.animations = Array.isArray(def.animations) ? def.animations : [];
+
       // Runtime-only
       this._timers = {}; // trigger-keyed accumulators
+      this._graphTimers = {}; // blueprint onTimer node accumulators (node-id keyed)
+      this._animator = null; // active GE.Animator
       this._destroyed = false;
     }
 
@@ -74,6 +82,8 @@
       this.vx = this.physics.velocityX || 0;
       this.vy = this.physics.velocityY || 0;
       this._timers = {};
+      this._graphTimers = {};
+      this._animator = null;
       this._destroyed = false;
     }
 

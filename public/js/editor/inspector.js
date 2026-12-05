@@ -309,5 +309,7 @@
   App.refreshInspector = function () {
     renderProps();
     renderEvents();
+    if (App.Blueprint && App.Blueprint.renderPanel) App.Blueprint.renderPanel();
+    if (App.Timeline && App.Timeline.onSelectionChanged) App.Timeline.onSelectionChanged();
   };
 })(typeof window !== 'undefined' ? window : globalThis);

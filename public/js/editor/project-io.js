@@ -259,6 +259,42 @@ ${engineSrc}
         }),
         Object.assign(App.makeObject('text'), { name: 'Title', x: 30, y: 24, width: 420, height: 40, text: 'Click the coin!', color: '#ffffff', fontSize: 30 })
       ]
+    },
+    blueprint: {
+      id: 'ex-blueprint', name: 'Blueprint & Animation', width: 800, height: 500, background: '#0d1420', gravity: 0,
+      objects: [
+        Object.assign(App.makeObject('background'), { name: 'Background', x: 0, y: 0, width: 800, height: 500, color: '#101a2c', locked: true, tags: ['background'] }),
+        // Pulsing gem: animation clip (autoplay) + blueprint graph on click
+        Object.assign(App.makeObject('circle'), {
+          name: 'Gem', x: 360, y: 200, width: 80, height: 80, color: '#7c5cff', tags: ['gem'],
+          physics: { enabled: false, body: 'static', gravityScale: 0, bounciness: 0, friction: 0, collider: true, shape: 'circle', velocityX: 0, velocityY: 0 },
+          animations: [{
+            id: 'clip-pulse', name: 'Pulse', duration: 1.2, loop: true, autoplay: true,
+            tracks: {
+              scaleX: [{ t: 0, v: 1, easing: 'easeInOut' }, { t: 0.6, v: 1.35, easing: 'easeInOut' }, { t: 1.2, v: 1, easing: 'easeInOut' }],
+              scaleY: [{ t: 0, v: 1, easing: 'easeInOut' }, { t: 0.6, v: 1.35, easing: 'easeInOut' }, { t: 1.2, v: 1, easing: 'easeInOut' }],
+              color: [{ t: 0, v: '#7c5cff', easing: 'linear' }, { t: 0.6, v: '#ff5c72', easing: 'linear' }, { t: 1.2, v: '#7c5cff', easing: 'linear' }]
+            }
+          }],
+          graph: {
+            nodes: [
+              { id: 'bn1', type: 'event:onClick', x: 40, y: 60, params: {} },
+              { id: 'bn2', type: 'action:addScore', x: 300, y: 40, params: { value: 5 } },
+              { id: 'bn3', type: 'action:playSound', x: 300, y: 170, params: { freq: 980, duration: 90 } },
+              { id: 'bn4', type: 'ctrl:wait', x: 560, y: 60, params: { ms: 150 } },
+              { id: 'bn5', type: 'action:setColor', x: 560, y: 190, params: { color: '#41d18a' } }
+            ],
+            edges: [
+              { id: 'be1', from: { node: 'bn1', pin: 'exec' }, to: { node: 'bn2', pin: 'exec' } },
+              { id: 'be2', from: { node: 'bn2', pin: 'exec' }, to: { node: 'bn3', pin: 'exec' } },
+              { id: 'be3', from: { node: 'bn3', pin: 'exec' }, to: { node: 'bn4', pin: 'exec' } },
+              { id: 'be4', from: { node: 'bn4', pin: 'exec' }, to: { node: 'bn5', pin: 'exec' } }
+            ]
+          }
+        }),
+        Object.assign(App.makeObject('text'), { name: 'Hint', x: 180, y: 40, width: 460, height: 40, text: 'Click the gem — built with a Blueprint graph + animation clip', color: '#9fb3c8', fontSize: 20 }),
+        Object.assign(App.makeObject('text'), { name: 'Score', x: 30, y: 440, width: 300, height: 36, text: 'Score is wired in the graph →', color: '#ffb454', fontSize: 18 })
+      ]
     }
   };
 
@@ -290,7 +326,8 @@ ${engineSrc}
     const meta = {
       bounce: 'A ball bounces forever inside a walled box.',
       platformer: 'Run and jump to collect all the coins.',
-      clicker: 'Click the moving coin to score points.'
+      clicker: 'Click the moving coin to score points.',
+      blueprint: 'Blueprint node graph + autoplay animation clip (the Unreal-style workflow).'
     };
     for (const key in EXAMPLES) {
       const ex = EXAMPLES[key];

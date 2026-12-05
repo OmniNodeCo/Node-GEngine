@@ -19,6 +19,8 @@ const FILES = [
   'physics.js',
   'renderer.js',
   'behaviors.js',
+  'animation.js',
+  'graph.js',
   'engine.js'
 ];
 

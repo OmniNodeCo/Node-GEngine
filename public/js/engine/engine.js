@@ -21,6 +21,25 @@
       this.onScore = null; // callback(score)
       this.onCollisionCb = null; // optional external hook
       this._audio = null;
+      this._deferred = []; // deferred callbacks for blueprint Wait nodes
+    }
+
+    // Schedule fn to run after ms milliseconds (blueprint "Wait" node).
+    defer(ms, fn) {
+      this._deferred.push({ t: Math.max(0, (ms || 0)) / 1000, fn });
+    }
+
+    _runDeferred(dt) {
+      if (!this._deferred.length) return;
+      const due = [];
+      this._deferred = this._deferred.filter((d) => {
+        d.t -= dt;
+        if (d.t <= 0) { due.push(d); return false; }
+        return true;
+      });
+      for (const d of due) {
+        try { d.fn(); } catch (e) { console.error('deferred fn failed', e); }
+      }
     }
 
     // ---- lifecycle ----
@@ -30,6 +49,13 @@
       this.buildScene();
       this.running = true;
       this._lastT = performance.now();
+      this._deferred = [];
+      // Start autoplay animation clips
+      for (const o of this.objects) {
+        for (const clip of o.animations || []) {
+          if (clip.autoplay) this.playAnimation(o, clip.name, { reset: true });
+        }
+      }
       // Fire On Start behaviors for initial objects
       for (const o of this.objects) {
         this._fire(o, 'onStart', {});
@@ -63,22 +89,33 @@
     update(dt) {
       const input = this.input;
 
+      // Deferred blueprint callbacks (Wait nodes)
+      this._runDeferred(dt);
+
       // On Update
       for (const o of this.objects) {
         if (!o.visible) continue;
         this._fire(o, 'onUpdate', { dt });
       }
 
-      // Key triggers
+      // Key triggers (behaviors + blueprint graphs)
       for (const o of this.objects) {
         if (!o.visible) continue;
         for (const b of o.behaviors) {
           if (b.trigger === 'onKeyDown' && input.pressed(b.params.key)) this._run(b, o, { key: b.params.key });
           if (b.trigger === 'onKeyUp' && input.released(b.params.key)) this._run(b, o, { key: b.params.key });
         }
+        for (const n of GE.graphEventNodes(o, 'onKeyDown')) {
+          const k = (n.params || {}).key;
+          if (k && input.pressed(k)) GE.runGraphNode(this, o, n, { key: k });
+        }
+        for (const n of GE.graphEventNodes(o, 'onKeyUp')) {
+          const k = (n.params || {}).key;
+          if (k && input.released(k)) GE.runGraphNode(this, o, n, { key: k });
+        }
       }
 
-      // Timers
+      // Timers (behaviors)
       for (const o of this.objects) {
         if (!o.visible) continue;
         for (const b of o.behaviors) {
@@ -91,10 +128,27 @@
             }
           }
         }
+        // Timers (blueprint event nodes)
+        for (const n of GE.graphEventNodes(o, 'onTimer')) {
+          const ms = Number((n.params || {}).ms) || 1000;
+          o._graphTimers[n.id] = (o._graphTimers[n.id] || 0) + dt * 1000;
+          if (o._graphTimers[n.id] >= ms) {
+            o._graphTimers[n.id] -= ms;
+            GE.runGraphNode(this, o, n, {});
+          }
+        }
       }
 
       // Physics
       this.physics.step(this.objects, dt);
+
+      // Keyframe animations (after physics so clips own the transform)
+      for (const o of this.objects) {
+        if (o._animator) {
+          o._animator.update(dt, o);
+          if (!o._animator.playing) o._animator = null;
+        }
+      }
 
       // Pointer triggers (click / down / up on topmost object under cursor)
       if (input.pointer.justDown) {
@@ -122,6 +176,7 @@
       for (const b of obj.behaviors) {
         if (b.trigger === trigger && b.enabled) this._run(b, obj, ctx);
       }
+      if (obj.graph) GE.runGraph(this, obj, trigger, ctx || {});
     }
 
     _run(behavior, obj, ctx) {
@@ -141,6 +196,28 @@
         if (tag && !other.hasTag(tag)) continue;
         this._run(b, obj, { other });
       }
+      if (obj.graph) GE.runGraph(this, obj, 'onCollision', { other });
+    }
+
+    // ---- keyframe animations ----
+    playAnimation(obj, name, opts) {
+      opts = opts || {};
+      const clips = obj.animations || [];
+      const clip = clips.find((c) => c.name === name) || clips.find((c) => !name) || clips[0];
+      if (!clip) return null;
+      if (obj._animator && obj._animator.clip === clip && !opts.reset && obj._animator.playing) {
+        return obj._animator; // already playing
+      }
+      obj._animator = new GE.Animator(clip, {
+        loop: opts.loop != null ? opts.loop : clip.loop !== false,
+        speed: opts.speed || 1,
+        onDone: opts.onDone || null
+      });
+      return obj._animator;
+    }
+
+    stopAnimation(obj) {
+      obj._animator = null;
     }
 
     // ---- scene mutations ----

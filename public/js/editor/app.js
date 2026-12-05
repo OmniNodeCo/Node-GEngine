@@ -80,6 +80,7 @@
     $('btnSave').addEventListener('click', () => App.saveToServer());
     $('btnLoad').addEventListener('click', () => App.openFromServer());
     $('btnExport').addEventListener('click', () => App.exportHtml());
+    $('btnRoblox').addEventListener('click', () => App.exportRoblox());
     $('btnImport').addEventListener('click', () => {
       const inp = document.createElement('input');
       inp.type = 'file';

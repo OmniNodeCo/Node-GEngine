@@ -87,7 +87,12 @@
     { id: 'playSound', label: 'Play Sound', category: 'Game', params: [
       { key: 'freq', label: 'Frequency (Hz)', type: 'number', default: 440 },
       { key: 'duration', label: 'Duration (ms)', type: 'number', default: 120 }
-    ] }
+    ] },
+    { id: 'playAnimation', label: 'Play Animation', category: 'Animation', params: [
+      { key: 'clip', label: 'Clip name (blank = first)', type: 'text', default: '' },
+      { key: 'speed', label: 'Speed (×)', type: 'number', default: 1 }
+    ] },
+    { id: 'stopAnimation', label: 'Stop Animation', category: 'Animation', params: [] }
   ];
 
   // ---------- Executor ----------
@@ -195,6 +200,12 @@
         break;
       case 'playSound':
         engine.beep(Number(p.freq) || 440, Number(p.duration) || 120);
+        break;
+      case 'playAnimation':
+        if (engine.playAnimation) engine.playAnimation(obj, (p.clip || '').trim(), { speed: Number(p.speed) || 1 });
+        break;
+      case 'stopAnimation':
+        if (engine.stopAnimation) engine.stopAnimation(obj);
         break;
       default:
         break;

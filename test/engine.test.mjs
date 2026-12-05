@@ -23,6 +23,7 @@ function makeCanvas() {
     width: 800, height: 600, style: {},
     getContext: () => noopCtx,
     addEventListener: () => {},
+    removeEventListener: () => {},
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 })
   };
 }
@@ -35,6 +36,7 @@ class FakeAudioCtx {
 globalThis.window = globalThis;
 globalThis.document = { createElement: () => makeCanvas(), addEventListener() {}, getElementById: () => null };
 globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
 globalThis.Image = class { set src(_v) {} get complete() { return false; } get naturalWidth() { return 0; } };
 globalThis.AudioContext = FakeAudioCtx;
 globalThis.performance = { now: () => Date.now() };
@@ -131,6 +133,137 @@ console.log('Test 4: a dynamic body rests on a static floor');
   for (let i = 0; i < 300; i++) eng.update(1 / 60); // 5 seconds
   assert(box.y + box.height <= 541 && box.y + box.height >= 499, `box rests near floor (bottom=${box.y + box.height})`);
   assert(box.vy <= 5, `box vertical velocity settled (vy=${box.vy.toFixed(2)})`);
+}
+
+// ---- Test 5: blueprint graph execution (event → action) ----
+console.log('Test 5: blueprint graph fires onClick → addScore + branch');
+{
+  const proj = {
+    width: 800, height: 600, background: '#000', gravity: 0,
+    objects: [{
+      id: 'g', name: 'G', type: 'rectangle', x: 100, y: 100, width: 40, height: 40, color: '#fff',
+      physics: { enabled: false, collider: false }, tags: [], behaviors: [],
+      graph: {
+        nodes: [
+          { id: 'n1', type: 'event:onClick', x: 0, y: 0, params: {} },
+          { id: 'n2', type: 'ctrl:branch', x: 0, y: 0, params: { cond: 'Always true' } },
+          { id: 'n3', type: 'action:addScore', x: 0, y: 0, params: { value: 10 } },
+          { id: 'n4', type: 'action:destroy', x: 0, y: 0, params: {} }
+        ],
+        edges: [
+          { id: 'e1', from: { node: 'n1', pin: 'exec' }, to: { node: 'n2', pin: 'exec' } },
+          { id: 'e2', from: { node: 'n2', pin: 'true' }, to: { node: 'n3', pin: 'exec' } },
+          { id: 'e3', from: { node: 'n3', pin: 'exec' }, to: { node: 'n4', pin: 'exec' } }
+        ]
+      }
+    }]
+  };
+  const eng = new GEngine(proj, makeCanvas());
+  eng.buildScene();
+  const o = eng.objects[0];
+  eng.input.pointer.x = o.x + 5; eng.input.pointer.y = o.y + 5;
+  eng.input.pointer.justUp = true;
+  eng.update(1 / 60);
+  assert(eng.score === 10, `graph added score (score=${eng.score})`);
+  assert(o._destroyed === true, 'graph chain reached destroy node');
+}
+
+// ---- Test 6: keyframe animation autoplay ----
+console.log('Test 6: autoplay clip moves the object over its duration');
+{
+  const proj = {
+    width: 800, height: 600, background: '#000', gravity: 0,
+    objects: [{
+      id: 'a', name: 'A', type: 'rectangle', x: 0, y: 0, width: 20, height: 20, color: '#fff',
+      physics: { enabled: false, collider: false }, tags: [], behaviors: [],
+      animations: [{
+        id: 'c1', name: 'Slide', duration: 1, loop: true, autoplay: true,
+        tracks: { x: [{ t: 0, v: 0, easing: 'linear' }, { t: 1, v: 100, easing: 'linear' }] }
+      }]
+    }]
+  };
+  const eng = new GEngine(proj, makeCanvas());
+  eng.start(); // fires autoplay setup (rAF is stubbed, so drive updates manually)
+  const o = eng.objects[0];
+  for (let i = 0; i < 30; i++) eng.update(1 / 60); // 0.5s
+  assert(Math.abs(o.x - 50) < 2, `x interpolated to ~50 at t=0.5 (x=${o.x.toFixed(1)})`);
+  for (let i = 0; i < 30; i++) eng.update(1 / 60); // 1.0s total → wraps (loop)
+  assert(o.x < 20, `loop wrapped back near start (x=${o.x.toFixed(1)})`);
+  eng.stop();
+}
+
+// ---- Test 7: blueprint Wait node uses engine.defer ----
+console.log('Test 7: defer() schedules callbacks across frames');
+{
+  const proj = {
+    width: 800, height: 600, background: '#000', gravity: 0,
+    objects: [{
+      id: 'w', name: 'W', type: 'rectangle', x: 0, y: 0, width: 20, height: 20, color: '#fff',
+      physics: { enabled: false, collider: false }, tags: [], behaviors: []
+    }]
+  };
+  const eng = new GEngine(proj, makeCanvas());
+  eng.buildScene();
+  let fired = 0;
+  eng.defer(100, () => { fired++; });
+  for (let i = 0; i < 3; i++) eng.update(1 / 60); // 50ms
+  assert(fired === 0, 'not fired before 100ms');
+  for (let i = 0; i < 4; i++) eng.update(1 / 60); // +66ms → past 100ms
+  assert(fired === 1, `fired once after delay (fired=${fired})`);
+}
+
+// ---- Test 8: playAnimation / stopAnimation actions ----
+console.log('Test 8: playAnimation action starts a named clip');
+{
+  const proj = {
+    width: 800, height: 600, background: '#000', gravity: 0,
+    objects: [{
+      id: 'p', name: 'P', type: 'rectangle', x: 0, y: 0, width: 20, height: 20, color: '#fff',
+      physics: { enabled: false, collider: false }, tags: [],
+      behaviors: [{ id: 'b', trigger: 'onStart', enabled: true, params: {}, actions: [
+        { type: 'playAnimation', params: { clip: 'Spin', speed: 1 } }
+      ] }],
+      animations: [{
+        id: 'c1', name: 'Spin', duration: 2, loop: true, autoplay: false,
+        tracks: { rotation: [{ t: 0, v: 0, easing: 'linear' }, { t: 2, v: 360, easing: 'linear' }] }
+      }]
+    }]
+  };
+  const eng = new GEngine(proj, makeCanvas());
+  eng.start();
+  const o = eng.objects[0];
+  assert(!!o._animator, 'onStart behavior started the animator');
+  eng.update(1 / 60);
+  assert(o.rotation > 0, `rotation advancing (rot=${o.rotation.toFixed(1)})`);
+  eng.stopAnimation(o);
+  assert(o._animator === null, 'stopAnimation cleared the animator');
+}
+
+// ---- Test 9: data node feeds an action param pin ----
+console.log('Test 9: Number data node overrides addScore value via p_value pin');
+{
+  const proj = {
+    width: 800, height: 600, background: '#000', gravity: 0,
+    objects: [{
+      id: 'd', name: 'D', type: 'rectangle', x: 0, y: 0, width: 20, height: 20, color: '#fff',
+      physics: { enabled: false, collider: false }, tags: [], behaviors: [],
+      graph: {
+        nodes: [
+          { id: 'n1', type: 'event:onStart', x: 0, y: 0, params: {} },
+          { id: 'n2', type: 'action:addScore', x: 0, y: 0, params: { value: 1 } },
+          { id: 'n3', type: 'data:const', x: 0, y: 0, params: { value: 42 } }
+        ],
+        edges: [
+          { id: 'e1', from: { node: 'n1', pin: 'exec' }, to: { node: 'n2', pin: 'exec' } },
+          { id: 'e2', from: { node: 'n3', pin: 'value' }, to: { node: 'n2', pin: 'p_value' } }
+        ]
+      }
+    }]
+  };
+  const eng = new GEngine(proj, makeCanvas());
+  eng.buildScene();
+  eng._fire(eng.objects[0], 'onStart', {});
+  assert(eng.score === 42, `data pin overrode static param (score=${eng.score}, expected 42 not 1)`);
 }
 
 console.log('');

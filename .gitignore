@@ -8,6 +8,14 @@ data/
 dist/
 .pkg-cache/
 
+# Packaging intermediates (RPM/AppImage builds)
+rpmbuild/
+AppDir/
+appimagetool
+*.rpm
+*.dmg
+*.AppImage
+
 # Tooling / OS
 .arena/
 .cache/

@@ -9,20 +9,59 @@
  * with `pkg` (see `npm run build:bin` and .github/workflows/release.yml).
  *
  * Run with:  node server.js   (or `npm start`)
- * Env:       PORT (default 8080), HOST (default 0.0.0.0)
+ * Env:       PORT (default 8080), HOST (default 0.0.0.0),
+ *            GENGINE_DATA_DIR (override where projects are stored)
  */
 const http = require('node:http');
 const fs = require('node:fs').promises;
+const fsSync = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const { exec } = require('node:child_process');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const EXAMPLES_DIR = path.join(__dirname, 'examples');
-// When packaged with pkg, __dirname is read-only, so keep writable data next
-// to the executable instead.
-const APP_DIR = process.pkg ? path.dirname(process.execPath) : __dirname;
-const DATA_DIR = path.join(APP_DIR, 'data');
+
+// Resolve a writable data directory.
+//  - Plain `node server.js` keeps data next to the source (./data).
+//  - Packaged builds (pkg) prefer a `data/` folder next to the executable
+//    (portable Windows/macOS use), but skip it for installs where that path
+//    is read-only or system-owned: RPM puts the binary in /usr/bin, AppImages
+//    run from a read-only squashfs mount, and macOS .app bundles must not be
+//    written into. Those fall back to a per-user data directory.
+//  - GENGINE_DATA_DIR always wins.
+function resolveDataDir() {
+  if (process.env.GENGINE_DATA_DIR) return process.env.GENGINE_DATA_DIR;
+  if (!process.pkg) return path.join(__dirname, 'data');
+  const exeDir = path.dirname(process.execPath);
+  const skipExeDir =
+    /\.app[\\/]Contents[\\/]MacOS$/.test(exeDir) ||
+    /^\/(usr|bin|sbin|opt)([\\/]|$)/.test(exeDir);
+  const userDir =
+    process.platform === 'win32'
+      ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Node-GEngine')
+      : process.platform === 'darwin'
+        ? path.join(os.homedir(), 'Library', 'Application Support', 'Node-GEngine')
+        : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'node-gengine');
+  const candidates = [];
+  if (!skipExeDir) candidates.push(path.join(exeDir, 'data'));
+  candidates.push(userDir);
+  for (const dir of candidates) {
+    try {
+      fsSync.mkdirSync(dir, { recursive: true });
+      // Probe writability (the dir may exist on a read-only mount).
+      const probe = path.join(dir, '.write-probe');
+      fsSync.writeFileSync(probe, '');
+      fsSync.unlinkSync(probe);
+      return dir;
+    } catch {
+      /* not writable — try the next candidate */
+    }
+  }
+  return userDir;
+}
+const DATA_DIR = resolveDataDir();
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 
 const PORT = Number(process.env.PORT || 8080);
@@ -200,16 +239,12 @@ async function handleApi(req, res, url) {
     return sendJSON(res, 405, { error: 'Method not allowed' });
   }
 
+  // Serve the full engine bundle (the same all.js build.mjs produces), so
+  // HTML export includes every module (animation, graph, ...).
   if (parts[1] === 'engine') {
     try {
-      const engineDir = path.join(PUBLIC_DIR, 'js', 'engine');
-      const files = ['utils.js', 'input.js', 'object.js', 'physics.js', 'renderer.js', 'behaviors.js', 'engine.js'];
-      let out = '';
-      for (const f of files) {
-        out += `\n/* ===== engine/${f} ===== */\n`;
-        out += await fs.readFile(path.join(engineDir, f), 'utf8');
-      }
-      return send(res, 200, out, { 'Content-Type': 'text/javascript; charset=utf-8' });
+      const engineSrc = await fs.readFile(path.join(PUBLIC_DIR, 'js', 'engine', 'all.js'), 'utf8');
+      return send(res, 200, engineSrc, { 'Content-Type': 'text/javascript; charset=utf-8' });
     } catch (e) {
       return sendJSON(res, 500, { error: String(e) });
     }

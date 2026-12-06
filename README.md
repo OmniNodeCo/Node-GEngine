@@ -149,9 +149,18 @@ npm run test:editor # full editor smoke test in jsdom
 npm run build       # regenerate public/js/engine/all.js
 ```
 
-## Packaging & releases (Windows / macOS / Linux executables)
+## Packaging & releases (Windows / macOS / Linux)
 
-The whole app — server + editor + engine — is packaged into a **single native executable** per platform with [`pkg`](https://github.com/yao-pkg/pkg). The binary runs the built-in server and automatically opens your browser to the editor, so the game engine can be shipped as a desktop app with no Node install required.
+The whole app — server + editor + engine — is packaged per platform with [`pkg`](https://github.com/yao-pkg/pkg) into a **single native executable** that runs the built-in server and automatically opens your browser to the editor. No Node install required. `.github/workflows/release.yml` turns that into four distributable artifacts:
+
+| Artifact | Contents | Built on |
+|---|---|---|
+| `node-gengine-win.exe` | Standalone Windows x64 executable | `windows-latest` |
+| `node-gengine-macos.dmg` | DMG with `Node-GEngine.app` (universal x64 + arm64, `/Applications` symlink in the DMG) | `macos-latest` |
+| `node-gengine-<ver>-1.x86_64.rpm` | `/usr/bin/node-gengine` + `.desktop` entry + hicolor icon | `ubuntu-latest` |
+| `Node-GEngine-x86_64.AppImage` | Portable AppImage (`AppRun` + `usr/bin/node-gengine` + desktop entry/icon) — runs on any x86_64 Linux | `ubuntu-latest` |
+
+### Building locally
 
 ```bash
 npm install
@@ -170,14 +179,29 @@ dist\node-gengine.exe         # Windows
 
 It serves the editor at `http://localhost:8080` and opens it for you.
 
+### Where projects are saved
+
+| How you run it | Data directory |
+|---|---|
+| `node server.js` (from source) | `./data/projects` next to the source |
+| Packaged binary, launched from a writable folder (portable use) | `data/projects` next to the executable |
+| RPM install (`/usr/bin/node-gengine`) | `~/.local/share/node-gengine/projects` (or `$XDG_DATA_HOME/node-gengine/projects`) |
+| AppImage | same as RPM (the AppImage mount is read-only) |
+| macOS `.app` | `~/Library/Application Support/Node-GEngine/projects` |
+| Windows `.exe` (e.g. from Program Files) | `%APPDATA%\Node-GEngine\projects` |
+
+`GENGINE_DATA_DIR` overrides the location in all cases (e.g. `GENGINE_DATA_DIR=/mnt/games node-gengine`).
+
 ### Automated release
 
-`.github/workflows/release.yml` builds all three executables on every pushed tag like `v1.0.0` and attaches them to a GitHub Release:
+`.github/workflows/release.yml` builds all four artifacts on every pushed tag like `v1.0.0` and attaches them to a GitHub Release:
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
+
+It also runs on manual `workflow_dispatch` for a build-only check (artifacts uploaded, no release). Linux jobs install `rpm`/`desktop-file-utils` and fetch [appimagetool](https://github.com/AppImage/AppImageKit) in CI; the macOS job uses `lipo`/`hdiutil`/`iconutil` from the runner's Xcode tools. Ad-hoc codesigning (`codesign -s -`) is applied to the `.app` — no Apple Developer ID is configured.
 
 > Note: packaging downloads a Node.js base binary for each target (requires network access), so it is intended to run in CI / on a machine with internet.
 

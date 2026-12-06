@@ -1,80 +1,159 @@
 name: Release
 
-# Build standalone executables for Windows, macOS and Linux and publish them as
-# GitHub Release assets whenever a tag like `v1.2.3` is pushed. Also runnable
-# manually from the Actions tab.
-
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            target: node18-linux-x64
-            artifact: node-gengine-linux
-          - os: macos-latest
-            target: node18-macos-x64
-            artifact: node-gengine-macos
-          - os: windows-latest
-            target: node18-win-x64
-            artifact: node-gengine-win.exe
-    runs-on: ${{ matrix.os }}
+  windows:
+    name: Windows .exe
+    runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build engine bundle
-        run: npm run build
-
-      - name: Package executable with pkg
-        run: npx pkg . --targets ${{ matrix.target }} --out-path dist
-
-      - name: Rename artifact (Unix)
-        if: runner.os != 'Windows'
-        run: mv dist/node-gengine dist/${{ matrix.artifact }}
-
-      - name: Rename artifact (Windows)
-        if: runner.os == 'Windows'
-        run: mv dist/node-gengine.exe dist/${{ matrix.artifact }}
-
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package Windows executable
+        run: npx pkg . --targets node18-win-x64 --out-path dist
+      - name: Rename executable
+        shell: bash
+        run: mv dist/node-gengine.exe dist/node-gengine-win.exe
+      - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          name: node-gengine-win
+          path: dist/node-gengine-win.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS .dmg
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Package macOS binaries (x64 + arm64)
+        run: |
+          mkdir -p build dist
+          npx pkg . --targets node18-macos-x64 --out-path build-x64
+          npx pkg . --targets node18-macos-arm64 --out-path build-arm64
+          lipo -create build-x64/node-gengine build-arm64/node-gengine -output build/node-gengine
+          file build/node-gengine
+      - name: Assemble .app bundle
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          APP="Node-GEngine.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp build/node-gengine "$APP/Contents/MacOS/node-gengine"
+          chmod +x "$APP/Contents/MacOS/node-gengine"
+          sed "s/__VERSION__/$VERSION/g" packaging/Info.plist > "$APP/Contents/Info.plist"
+          # Generate an .icns from the 512px source icon.
+          mkdir -p AppIcon.iconset
+          gen() { sips -z "$2" "$2" assets/icon.png --out "AppIcon.iconset/icon_$1.png" >/dev/null; }
+          gen 16x16 16
+          gen 16x16@2x 32
+          gen 32x32 32
+          gen 32x32@2x 64
+          gen 128x128 128
+          gen 128x128@2x 256
+          gen 256x256 256
+          gen 256x256@2x 512
+          gen 512x512 512
+          gen 512x512@2x 1024
+          iconutil -c icns AppIcon.iconset -o "$APP/Contents/Resources/AppIcon.icns"
+          rm -rf AppIcon.iconset
+          # Ad-hoc sign (required for arm64; no Developer ID available).
+          codesign --force --deep --sign - "$APP"
+      - name: Create DMG
+        run: |
+          mkdir -p dmg-root dist
+          cp -R Node-GEngine.app dmg-root/
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Node-GEngine" -srcfolder dmg-root -ov -format UDZO dist/node-gengine-macos.dmg
+          ls -la dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-gengine-macos
+          path: dist/node-gengine-macos.dmg
+          if-no-files-found: error
+
+  linux:
+    name: Linux .rpm + .AppImage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Install packaging tools
+        run: sudo apt-get update && sudo apt-get install -y rpm desktop-file-utils
+      - name: Package Linux executable
+        run: |
+          npx pkg . --targets node18-linux-x64 --out-path dist
+          chmod +x dist/node-gengine
+      - name: Build RPM
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          mkdir -p rpmbuild/BUILD rpmbuild/RPMS rpmbuild/SOURCES rpmbuild/SPECS rpmbuild/SRPMS
+          cp dist/node-gengine rpmbuild/SOURCES/
+          cp packaging/node-gengine.desktop rpmbuild/SOURCES/
+          cp assets/icon.png rpmbuild/SOURCES/
+          rpmbuild -bb packaging/node-gengine.spec \
+            --define "_topdir $PWD/rpmbuild" \
+            --define "gengine_version $VERSION"
+          cp rpmbuild/RPMS/x86_64/*.rpm dist/
+          ls -la dist/*.rpm
+      - name: Download appimagetool
+        run: |
+          curl -fsSL -o appimagetool \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+      - name: Build AppImage
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/512x512/apps
+          cp dist/node-gengine AppDir/usr/bin/node-gengine
+          chmod +x AppDir/usr/bin/node-gengine
+          cp packaging/AppRun AppDir/AppRun
+          chmod +x AppDir/AppRun
+          cp packaging/node-gengine.desktop AppDir/
+          cp packaging/node-gengine.desktop AppDir/usr/share/applications/
+          cp assets/icon.png AppDir/node-gengine.png
+          cp assets/icon.png AppDir/usr/share/icons/hicolor/512x512/apps/node-gengine.png
+          desktop-file-validate AppDir/node-gengine.desktop
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool AppDir dist/Node-GEngine-x86_64.AppImage
+          ls -la dist/*.AppImage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-gengine-linux
+          path: |
+            dist/*.rpm
+            dist/*.AppImage
+          if-no-files-found: error
 
   release:
     name: Publish release
-    needs: build
+    needs: [windows, macos, linux]
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           path: artifacts
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/**/*
+          files: artifacts/*
           generate_release_notes: true
-          fail_on_unmatched_files: false

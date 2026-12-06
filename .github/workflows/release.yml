@@ -77,9 +77,29 @@ jobs:
       - name: Create DMG
         run: |
           mkdir -p dmg-root dist
-          cp -R Node-GEngine.app dmg-root/
-          ln -s /Applications dmg-root/Applications
-          hdiutil create -volname "Node-GEngine" -srcfolder dmg-root -ov -format UDZO dist/node-gengine-macos.dmg
+          cp -R Node-GEngine.app dmg-root/ || { echo "::error::cp of .app into dmg-root failed"; exit 1; }
+          ln -s /Applications dmg-root/Applications || { echo "::error::Applications symlink failed"; exit 1; }
+          # hdiutil flakes on hosted runners under disk contention
+          # ("Resource busy" / "Resource temporarily unavailable" —
+          # actions/runner-images#7522); retry only those, fail fast otherwise.
+          sync
+          DMG=dist/node-gengine-macos.dmg
+          for attempt in 1 2 3 4 5; do
+            rm -f "$DMG"
+            if hdiutil create -volname "Node-GEngine" -srcfolder dmg-root -ov -format UDZO "$DMG" 2> hdiutil.err; then
+              echo "DMG created on attempt $attempt"
+              break
+            fi
+            ERR="$(cat hdiutil.err)"
+            echo "hdiutil attempt $attempt failed: $ERR"
+            if [ "$attempt" = 5 ] || ! echo "$ERR" | grep -qiE "Resource busy|Resource temporarily unavailable|Device not configured"; then
+              echo "::error::hdiutil create failed: $ERR"
+              exit 1
+            fi
+            hdiutil detach "/Volumes/Node-GEngine" -force >/dev/null 2>&1 || true
+            sleep $((attempt * 5))
+          done
+          hdiutil verify "$DMG"
           ls -la dist/
       - uses: actions/upload-artifact@v4
         with:

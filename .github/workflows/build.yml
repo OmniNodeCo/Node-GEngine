@@ -25,6 +25,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+        env:
+          # Tests run in Node + jsdom; the Electron binary is only needed by
+          # the release workflow that packages the desktop app.
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
 
       - name: Syntax-check server
         run: node --check server.js

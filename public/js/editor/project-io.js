@@ -61,7 +61,7 @@
     try {
       await api('PUT', '/api/projects/' + encodeURIComponent(proj.id), proj);
       App.dirty = false;
-      App.toast('Saved to server ✓');
+      App.toast('Project saved ✓');
     } catch (e) {
       App.toast('Save failed: ' + e.message);
     }
@@ -73,7 +73,7 @@
       const res = await fetch('/api/projects');
       list = (await res.json()).projects || [];
     } catch (e) {
-      App.toast('Could not reach server');
+      App.toast('Could not load saved projects');
       return;
     }
     const wrap = document.createElement('div');

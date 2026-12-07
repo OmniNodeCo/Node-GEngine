@@ -1,20 +1,16 @@
-# Dependencies (only needed for running the optional DOM smoke test)
+# Dependencies
 node_modules/
 
 # Runtime data (saved projects) — generated at runtime
 data/
 
-# Packaged executables (produced by `npm run build:bin` / CI)
+# Desktop app builds (produced by `npm run dist*` / CI)
 dist/
-.pkg-cache/
-
-# Packaging intermediates (RPM/AppImage builds)
-rpmbuild/
-AppDir/
-appimagetool
+*.exe
 *.rpm
 *.dmg
 *.AppImage
+*.blockmap
 
 # Tooling / OS
 .arena/

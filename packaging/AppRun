@@ -1,5 +1,0 @@
-#!/bin/sh
-# AppImage entry point: resolve this file's directory (handles symlinked
-# mounts) and launch the packaged Node-GEngine server.
-HERE="$(dirname "$(readlink -f "$0")")"
-exec "$HERE/usr/bin/node-gengine" "$@"

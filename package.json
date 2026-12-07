@@ -1,19 +1,24 @@
 {
   "name": "node-gengine",
+  "productName": "Node-GEngine",
   "version": "1.0.0",
-  "description": "A full 2D drag-and-drop, no-code game engine in the browser, powered by Node. Packages into native executables for Windows, macOS and Linux.",
+  "description": "A full 2D drag-and-drop, no-code game engine — a native desktop app for Windows, macOS and Linux.",
+  "author": "OmniNodeCo",
+  "homepage": "https://github.com/OmniNodeCo/Node-GEngine",
+  "license": "MIT",
+  "main": "electron/main.js",
   "bin": {
     "node-gengine": "server.js"
   },
-  "main": "server.js",
   "scripts": {
-    "start": "node server.js",
-    "dev": "node server.js",
+    "start": "electron .",
+    "dev": "electron .",
+    "serve": "node server.js",
     "build": "node build.mjs",
-    "build:bin": "pkg . --out-path dist",
-    "build:bin:linux": "pkg . --targets node18-linux-x64 --out-path dist",
-    "build:bin:macos": "pkg . --targets node18-macos-x64 --out-path dist",
-    "build:bin:win": "pkg . --targets node18-win-x64 --out-path dist",
+    "dist": "node build.mjs && electron-builder --publish never",
+    "dist:win": "node build.mjs && electron-builder --win --publish never",
+    "dist:mac": "node build.mjs && electron-builder --mac --publish never",
+    "dist:linux": "node build.mjs && electron-builder --linux --publish never",
     "test": "node build.mjs && node test/engine.test.mjs",
     "test:editor": "node build.mjs && node test/editor.smoke.mjs"
   },
@@ -26,24 +31,110 @@
     "drag-and-drop",
     "2d",
     "editor",
-    "visual-scripting"
+    "visual-scripting",
+    "desktop",
+    "electron"
   ],
-  "license": "MIT",
   "devDependencies": {
-    "jsdom": "^24.0.0",
-    "pkg": "^5.8.1"
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^24.0.0"
   },
-  "pkg": {
-    "targets": [
-      "node18-linux-x64",
-      "node18-macos-x64",
-      "node18-win-x64"
-    ],
-    "assets": [
+  "build": {
+    "appId": "com.omninode.nodegengine",
+    "productName": "Node-GEngine",
+    "copyright": "Copyright © 2026 OmniNodeCo",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "package.json",
+      "server.js",
+      "electron/**/*",
       "public/**/*",
-      "examples/**/*"
+      "examples/**/*",
+      "assets/icon.png"
     ],
-    "outputPath": "dist",
-    "compress": true
+    "asar": true,
+    "icon": "assets/icon.png",
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Node-GEngine",
+      "artifactName": "${productName}-Setup-${version}-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-portable-x64.${ext}"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-mac-universal.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "rpm",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "executableName": "node-gengine",
+      "category": "Development",
+      "maintainer": "OmniNodeCo",
+      "synopsis": "2D drag-and-drop no-code game engine",
+      "desktop": {
+        "entry": {
+          "Name": "Node-GEngine",
+          "Comment": "2D drag-and-drop no-code game engine",
+          "Categories": "Development;Game;",
+          "StartupWMClass": "Node-GEngine"
+        }
+      }
+    },
+    "rpm": {
+      "artifactName": "${name}-${version}.x86_64.${ext}"
+    },
+    "appImage": {
+      "artifactName": "${productName}-${version}-x86_64.${ext}"
+    }
   }
 }

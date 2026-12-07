@@ -1,22 +1,27 @@
 # Node-GEngine 🎮
 
-A **full 2D, drag-and-drop, no-code game engine** that runs in your browser, powered by Node. Build games visually — drag components onto a canvas, tweak properties, and wire up behavior with a visual event/action system. No coding required.
+A **full 2D, drag-and-drop, no-code game engine** — a native **desktop app** for Windows, macOS and Linux. Build games visually — drag components onto a canvas, tweak properties, and wire up behavior with a visual event/action system. No coding required.
 
 - **Drag & drop editor** — drag shapes, text, images and ready-made game objects (Player, Platform, Enemy, Coin, Button…) straight onto the canvas.
 - **Visual no-code logic** — give any object *triggers* (On Click, On Collision, On Key Down, On Timer, On Update…) and chain *actions* (Move, Jump, Destroy, Spawn, Add Score, Play Sound…). A single source of truth drives both the editor UI and the runtime.
 - **Real 2D engine** — fixed game loop, Canvas2D renderer, gravity + AABB/circle physics with restitution and friction, keyboard/pointer input, and a score system.
-- **Play instantly** — run your game inside the editor, in a hosted `/play/:id` page, or **export a single standalone HTML file** you can host anywhere.
-- **Save / load / share** — autosave to the browser, save projects to the Node server, import/export JSON.
+- **Play instantly** — run your game inside the editor, or **export a single standalone HTML file** you can share or host anywhere.
+- **Save / load / share** — projects are saved to your user data folder, with autosave, import/export JSON, and native open/save dialogs.
+- **Native desktop app** — its own window, a native menu bar (File / Edit / View / Game / Help) and installers for every OS. Nothing runs in, or is exposed to, a web browser.
 
-> Zero npm dependencies for the app itself (the server uses only Node's built-in `http` module). A `jsdom` dev dependency is only needed to run the optional DOM smoke test.
+> Zero runtime npm dependencies: the engine server uses only Node's built-in `http` module and runs *inside* the desktop app on a private loopback port. Electron, electron-builder and jsdom are dev dependencies for building and testing.
 
 ---
 
 ## Quick start
 
+**Install the app** — download the build for your OS from the [Releases](https://github.com/OmniNodeCo/Node-GEngine/releases) page (see [Packaging & releases](#packaging--releases-windows--macos--linux)) and launch **Node-GEngine**.
+
+**Or run from source:**
+
 ```bash
-node server.js          # or: npm start
-# open the printed URL (default http://localhost:8080)
+npm install
+npm start               # opens the editor in a desktop window
 ```
 
 Then:
@@ -25,7 +30,9 @@ Then:
 3. Switch to the **Events** tab to add triggers + actions.
 4. Hit **▶ Play** to test, or **Export** to download a standalone HTML game.
 
-Try the **Examples** button for a Bouncing Ball, a Platformer, and a "Whack-a-Coin" clicker. A demo project is also available at `/play/demo`.
+Try the **Examples** button (or *File → Examples…*) for a Bouncing Ball, a Platformer, and a "Whack-a-Coin" clicker.
+
+> Headless / self-hosted mode: `npm run serve` (or `node server.js`) runs the same editor as a plain web server on `http://localhost:8080` (env `PORT`, `HOST`, `GENGINE_DATA_DIR`). This is for development and hosting; the desktop app does not need it.
 
 ---
 
@@ -125,7 +132,9 @@ input/timer/collision triggers, Blueprint graphs, and animation clips. Copy
 the code or download `YourGame.lua`, then paste it into
 `StarterPlayer → StarterPlayerScripts` and press Play.
 
-## REST API
+## REST API (internal)
+
+The editor talks to the embedded server over these routes (also available in headless mode):
 
 | Method | Route | Description |
 | ------ | ----- | ----------- |
@@ -137,7 +146,7 @@ the code or download `YourGame.lua`, then paste it into
 | GET | `/api/engine` | raw bundled engine source (used by Export) |
 | GET | `/play/:id` | hosted, standalone player page for a saved project |
 
-Projects are stored as JSON under `data/projects/` (created on first run).
+Projects are stored as JSON under `<data dir>/projects/` (see [Where projects are saved](#where-projects-are-saved)).
 
 ---
 
@@ -151,60 +160,50 @@ npm run build       # regenerate public/js/engine/all.js
 
 ## Packaging & releases (Windows / macOS / Linux)
 
-The whole app — server + editor + engine — is packaged per platform with [`pkg`](https://github.com/yao-pkg/pkg) into a **single native executable** that runs the built-in server and automatically opens your browser to the editor. No Node install required. `.github/workflows/release.yml` turns that into four distributable artifacts:
+Node-GEngine ships as an [Electron](https://www.electronjs.org/) desktop app built with [electron-builder](https://www.electron.build/). `electron/main.js` starts the engine server in-process on a random `127.0.0.1` port (never exposed to the network) and shows the editor in a native window with a native menu. External links open in your default browser; the app window only ever shows the editor. No Node.js install is required for users.
 
-| Artifact | Contents | Built on |
+| Artifact | What it is | Built on |
 |---|---|---|
-| `node-gengine-win.exe` | Standalone Windows x64 executable | `windows-latest` |
-| `node-gengine-macos.dmg` | DMG with `Node-GEngine.app` (universal x64 + arm64, `/Applications` symlink in the DMG) | `macos-latest` |
-| `node-gengine-<ver>-1.x86_64.rpm` | `/usr/bin/node-gengine` + `.desktop` entry + hicolor icon | `ubuntu-latest` |
-| `Node-GEngine-x86_64.AppImage` | Portable AppImage (`AppRun` + `usr/bin/node-gengine` + desktop entry/icon) — runs on any x86_64 Linux | `ubuntu-latest` |
+| `Node-GEngine-Setup-<ver>-x64.exe` | Windows installer (choose install folder, Start Menu + desktop shortcuts, uninstaller) | `windows-latest` |
+| `Node-GEngine-<ver>-portable-x64.exe` | Windows portable app (no install, just run) | `windows-latest` |
+| `Node-GEngine-<ver>-mac-universal.dmg` | macOS disk image with `Node-GEngine.app`, universal (Intel + Apple Silicon) | `macos-latest` |
+| `node-gengine-<ver>.x86_64.rpm` | Fedora / RHEL / openSUSE package (installs to `/opt/Node-GEngine`, adds `node-gengine` launcher + menu entry) | `ubuntu-latest` |
+| `Node-GEngine-<ver>-x86_64.AppImage` | Portable Linux app for any x86_64 distro (`chmod +x` and run) | `ubuntu-latest` |
 
 ### Building locally
 
 ```bash
 npm install
-npm run build          # regenerate public/js/engine/all.js (bundled into the exe)
-npm run build:bin      # build node-gengine for linux + macOS + Windows into dist/
-# or per-platform:
-npm run build:bin:linux | npm run build:bin:macos | npm run build:bin:win
+npm run dist:win     # on Windows → dist/*.exe
+npm run dist:mac     # on macOS   → dist/*.dmg
+npm run dist:linux   # on Linux   → dist/*.rpm + dist/*.AppImage (needs `rpmbuild`, e.g. `apt install rpm`)
 ```
 
-Run it:
-
-```bash
-./dist/node-gengine            # Linux / macOS
-dist\node-gengine.exe         # Windows
-```
-
-It serves the editor at `http://localhost:8080` and opens it for you.
+Each script regenerates the engine bundle first. Build each OS on that OS (the DMG needs macOS tools; the Windows build is most reliable on Windows).
 
 ### Where projects are saved
 
-| How you run it | Data directory |
+| Platform | Projects folder |
 |---|---|
-| `node server.js` (from source) | `./data/projects` next to the source |
-| Packaged binary, launched from a writable folder (portable use) | `data/projects` next to the executable |
-| RPM install (`/usr/bin/node-gengine`) | `~/.local/share/node-gengine/projects` (or `$XDG_DATA_HOME/node-gengine/projects`) |
-| AppImage | same as RPM (the AppImage mount is read-only) |
-| macOS `.app` | `~/Library/Application Support/Node-GEngine/projects` |
-| Windows `.exe` (e.g. from Program Files) | `%APPDATA%\Node-GEngine\projects` |
+| Windows | `%APPDATA%\Node-GEngine\projects` |
+| macOS | `~/Library/Application Support/Node-GEngine/projects` |
+| Linux (RPM / AppImage) | `~/.config/Node-GEngine/projects` |
+| Headless `node server.js` from a checkout | `./data/projects` |
 
-`GENGINE_DATA_DIR` overrides the location in all cases (e.g. `GENGINE_DATA_DIR=/mnt/games node-gengine`).
+*File → Show Projects Folder* opens it. `GENGINE_DATA_DIR` overrides the location in all cases.
 
 ### Automated release
 
-`.github/workflows/release.yml` builds all four artifacts on every pushed tag like `v1.0.0` and attaches them to a GitHub Release:
+`.github/workflows/release.yml` builds every artifact on its native runner. It then **launches each packaged app in self-test mode** (`GENGINE_SMOKE=1`) to check that the editor window boots, the engine loads and the projects API answers, and only then uploads. Push a tag to publish a GitHub Release:
 
 ```bash
 git tag v1.0.0
 git push origin v1.0.0
 ```
 
-It also runs on manual `workflow_dispatch` for a build-only check (artifacts uploaded, no release). Linux jobs install `rpm`/`desktop-file-utils` and fetch [appimagetool](https://github.com/AppImage/AppImageKit) in CI; the macOS job uses `lipo`/`hdiutil`/`iconutil` from the runner's Xcode tools. Ad-hoc codesigning (`codesign -s -`) is applied to the `.app` — no Apple Developer ID is configured.
+Manual `workflow_dispatch` runs do a build + test without publishing.
 
-> Note: packaging downloads a Node.js base binary for each target (requires network access), so it is intended to run in CI / on a machine with internet.
-
+**Signing:** the macOS app is ad-hoc signed and the Windows exe is unsigned (no Apple Developer ID / Authenticode certificate is configured). On first launch, macOS users may need to right-click → **Open** (or run `xattr -dr com.apple.quarantine /Applications/Node-GEngine.app`), and Windows SmartScreen may require **More info → Run anyway**. Add `CSC_LINK`/`CSC_KEY_PASSWORD` (and Apple notarization credentials) as repository secrets to ship signed builds.
 
 ---
 

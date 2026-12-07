@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Node-GEngine — Server
  *
@@ -5,10 +6,11 @@
  * It serves the editor, the hosted game "player", and a small REST API for
  * saving / loading projects on disk.
  *
- * This file is CommonJS so it can be packaged into a standalone executable
- * with `pkg` (see `npm run build:bin` and .github/workflows/release.yml).
+ * The desktop app (electron/main.js) embeds this server in-process via
+ * `start()` and shows the editor in a native window. It can also run
+ * headless for development / self-hosting:
  *
- * Run with:  node server.js   (or `npm start`)
+ * Run with:  node server.js   (or `npm run serve`)
  * Env:       PORT (default 8080), HOST (default 0.0.0.0),
  *            GENGINE_DATA_DIR (override where projects are stored)
  */
@@ -18,36 +20,27 @@ const fsSync = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const { exec } = require('node:child_process');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const EXAMPLES_DIR = path.join(__dirname, 'examples');
 
 // Resolve a writable data directory.
-//  - Plain `node server.js` keeps data next to the source (./data).
-//  - Packaged builds (pkg) prefer a `data/` folder next to the executable
-//    (portable Windows/macOS use), but skip it for installs where that path
-//    is read-only or system-owned: RPM puts the binary in /usr/bin, AppImages
-//    run from a read-only squashfs mount, and macOS .app bundles must not be
-//    written into. Those fall back to a per-user data directory.
-//  - GENGINE_DATA_DIR always wins.
+//  - GENGINE_DATA_DIR always wins. The desktop app (electron/main.js) sets it
+//    to the OS per-user app-data folder before loading this module.
+//  - Plain `node server.js` keeps data next to the source (./data) when that
+//    is writable (e.g. a git checkout), otherwise falls back to a per-user dir
+//    (e.g. a global npm install into a root-owned prefix).
+function userDataDir() {
+  return process.platform === 'win32'
+    ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Node-GEngine')
+    : process.platform === 'darwin'
+      ? path.join(os.homedir(), 'Library', 'Application Support', 'Node-GEngine')
+      : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'node-gengine');
+}
+
 function resolveDataDir() {
   if (process.env.GENGINE_DATA_DIR) return process.env.GENGINE_DATA_DIR;
-  if (!process.pkg) return path.join(__dirname, 'data');
-  const exeDir = path.dirname(process.execPath);
-  const skipExeDir =
-    /\.app[\\/]Contents[\\/]MacOS$/.test(exeDir) ||
-    /^\/(usr|bin|sbin|opt)([\\/]|$)/.test(exeDir);
-  const userDir =
-    process.platform === 'win32'
-      ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Node-GEngine')
-      : process.platform === 'darwin'
-        ? path.join(os.homedir(), 'Library', 'Application Support', 'Node-GEngine')
-        : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'node-gengine');
-  const candidates = [];
-  if (!skipExeDir) candidates.push(path.join(exeDir, 'data'));
-  candidates.push(userDir);
-  for (const dir of candidates) {
+  for (const dir of [path.join(__dirname, 'data'), userDataDir()]) {
     try {
       fsSync.mkdirSync(dir, { recursive: true });
       // Probe writability (the dir may exist on a read-only mount).
@@ -59,7 +52,7 @@ function resolveDataDir() {
       /* not writable — try the next candidate */
     }
   }
-  return userDir;
+  return userDataDir();
 }
 const DATA_DIR = resolveDataDir();
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
@@ -291,14 +284,6 @@ engine.start();
 </html>`;
 }
 
-function openBrowser(url) {
-  const cmd =
-    process.platform === 'darwin' ? `open "${url}"`
-    : process.platform === 'win32' ? `cmd /c start "" "${url}"`
-    : `xdg-open "${url}"`;
-  exec(cmd, (err) => { if (err) { /* ignore */ } });
-}
-
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
@@ -321,14 +306,31 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-async function main() {
+/**
+ * Start the server. Resolves with `{ server, url, port }` once listening.
+ * Pass `port: 0` to let the OS pick a free port (used by the desktop app).
+ */
+async function start({ port = PORT, host = HOST } = {}) {
   await ensureDirs();
-  server.listen(PORT, HOST, () => {
-    const url = `http://${HOST}:${PORT}`;
-    console.log(`Node-GEngine running at ${url}`);
-    // When packaged as a desktop executable, open the editor automatically.
-    if (process.pkg) openBrowser(url);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
   });
+  const actual = server.address().port;
+  const shownHost = host === '0.0.0.0' || host === '::' ? 'localhost' : host;
+  return { server, port: actual, url: `http://${shownHost}:${actual}` };
 }
 
-main();
+module.exports = { start, server, DATA_DIR, PROJECTS_DIR };
+
+if (require.main === module) {
+  start()
+    .then(({ url }) => console.log(`Node-GEngine running at ${url}`))
+    .catch((err) => {
+      console.error('Failed to start Node-GEngine:', err.message);
+      process.exit(1);
+    });
+}
